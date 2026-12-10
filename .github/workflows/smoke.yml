@@ -111,10 +111,7 @@ jobs:
             --repo Devsh-Graphics-Programming/Nabla-Asset-Manifests `
             --pattern smoke-flatten-manifests.zip `
             --dir $env:GITHUB_WORKSPACE
-          Expand-Archive `
-            -Path "$env:GITHUB_WORKSPACE/smoke-flatten-manifests.zip" `
-            -DestinationPath $env:SMOKE_MANIFEST_DIR `
-            -Force
+          cmake -E chdir $env:SMOKE_MANIFEST_DIR cmake -E tar xf "$env:GITHUB_WORKSPACE/smoke-flatten-manifests.zip"
 
       - name: Restore NAM flat cache
         uses: actions/cache@v5

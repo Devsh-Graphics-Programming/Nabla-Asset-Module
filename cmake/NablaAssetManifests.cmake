@@ -209,36 +209,8 @@ function(nam_get_flat_release_asset_name OUT_VAR RELATIVE_PATH)
     set(${OUT_VAR} "${_relative_path_hex}__${_basename}" PARENT_SCOPE)
 endfunction()
 
-function(_nam_compute_release_asset_name OUT_VAR RELATIVE_PATH)
-    set(options FLAT_RELEASE_ASSET_NAMES)
-    set(oneValueArgs)
-    cmake_parse_arguments(NAM "${options}" "${oneValueArgs}" "" ${ARGN})
-
-    if ("${RELATIVE_PATH}" STREQUAL "")
-        message(FATAL_ERROR "NablaAssetManifests: RELATIVE_PATH is required")
-    endif()
-
-    file(TO_CMAKE_PATH "${RELATIVE_PATH}" _relative_path)
-    if (NAM_FLAT_RELEASE_ASSET_NAMES)
-        nam_get_flat_release_asset_name(_release_asset "${_relative_path}")
-    else()
-        get_filename_component(_release_asset "${_relative_path}" NAME)
-    endif()
-
-    set(${OUT_VAR} "${_release_asset}" PARENT_SCOPE)
-endfunction()
-
-function(_nam_parse_dvc_file)
-    set(options FLAT_RELEASE_ASSET_NAMES)
-    set(oneValueArgs DVC_FILE CHANNEL MANIFEST_ROOT OUT_RELATIVE_PATH OUT_RELEASE_ASSET OUT_KEY)
-    cmake_parse_arguments(NAM "${options}" "${oneValueArgs}" "" ${ARGN})
-
-    if (NOT NAM_DVC_FILE)
-        message(FATAL_ERROR "NablaAssetManifests: DVC_FILE is required")
-    endif()
-
-    _nam_get_channel_root(_channel_root CHANNEL "${NAM_CHANNEL}" MANIFEST_ROOT "${NAM_MANIFEST_ROOT}")
-    file(STRINGS "${NAM_DVC_FILE}" _lines)
+function(_nam_parse_dvc_file OUT_PATH OUT_RELEASE_NAME DVC_FILE RELATIVE_DIR FLAT_NAMES)
+    file(STRINGS "${DVC_FILE}" _lines)
 
     set(_path "")
     set(_md5 "")
@@ -251,41 +223,31 @@ function(_nam_parse_dvc_file)
     endforeach()
 
     if (_path STREQUAL "" OR _md5 STREQUAL "")
-        message(FATAL_ERROR "NablaAssetManifests: failed to parse `${NAM_DVC_FILE}`")
+        message(FATAL_ERROR "NablaAssetManifests: failed to parse `${DVC_FILE}`")
     endif()
 
-    get_filename_component(_dvc_dir "${NAM_DVC_FILE}" DIRECTORY)
-    file(REAL_PATH "${_channel_root}" _channel_root_real)
-    file(REAL_PATH "${_dvc_dir}" _dvc_dir_real)
-    file(RELATIVE_PATH _relative_dir "${_channel_root_real}" "${_dvc_dir_real}")
-    file(TO_CMAKE_PATH "${_relative_dir}" _relative_dir)
-    if (_relative_dir STREQUAL ".")
+    if (RELATIVE_DIR STREQUAL "")
         set(_relative_path "${_path}")
     else()
-        set(_relative_path "${_relative_dir}/${_path}")
+        set(_relative_path "${RELATIVE_DIR}/${_path}")
     endif()
     file(TO_CMAKE_PATH "${_relative_path}" _relative_path)
 
     if (_md5 MATCHES "\\.dir$")
         set(_relative_path "${_relative_path}.zip")
     endif()
-    set(_release_asset_args)
-    if (NAM_FLAT_RELEASE_ASSET_NAMES)
-        list(APPEND _release_asset_args FLAT_RELEASE_ASSET_NAMES)
+    if (FLAT_NAMES)
+        nam_get_flat_release_asset_name(_release_asset "${_relative_path}")
+    else()
+        get_filename_component(_release_asset "${_relative_path}" NAME)
     endif()
-    _nam_compute_release_asset_name(
-        _release_asset
-        "${_relative_path}"
-        ${_release_asset_args}
-    )
 
-    set(${NAM_OUT_RELATIVE_PATH} "${_relative_path}" PARENT_SCOPE)
-    set(${NAM_OUT_RELEASE_ASSET} "${_release_asset}" PARENT_SCOPE)
-    set(${NAM_OUT_KEY} "${_relative_path}" PARENT_SCOPE)
+    set(${OUT_PATH} "${_relative_path}" PARENT_SCOPE)
+    set(${OUT_RELEASE_NAME} "${_release_asset}" PARENT_SCOPE)
 endfunction()
 
-function(nam_get_channel_asset_keys OUT_VAR)
-    set(options)
+function(_nam_index_channel_assets OUT_KEYS)
+    set(options FLAT_RELEASE_ASSET_NAMES)
     set(oneValueArgs CHANNEL MANIFEST_ROOT)
     cmake_parse_arguments(NAM "${options}" "${oneValueArgs}" "" ${ARGN})
 
@@ -294,73 +256,53 @@ function(nam_get_channel_asset_keys OUT_VAR)
     endif()
 
     _nam_get_channel_root(_channel_root CHANNEL "${NAM_CHANNEL}" MANIFEST_ROOT "${NAM_MANIFEST_ROOT}")
-    file(GLOB_RECURSE _dvc_files "${_channel_root}/*.dvc")
+    file(REAL_PATH "${_channel_root}" _channel_root)
+    file(GLOB_RECURSE _dvc_files RELATIVE "${_channel_root}" "${_channel_root}/*.dvc")
     list(SORT _dvc_files)
 
     set(_keys)
     foreach(_dvc IN LISTS _dvc_files)
+        get_filename_component(_relative_dir "${_dvc}" DIRECTORY)
         _nam_parse_dvc_file(
-            DVC_FILE "${_dvc}"
-            CHANNEL "${NAM_CHANNEL}"
-            MANIFEST_ROOT "${NAM_MANIFEST_ROOT}"
-            OUT_RELATIVE_PATH _relative_path
-            OUT_RELEASE_ASSET _release_asset
-            OUT_KEY _key
+            _relative_path _release_asset "${_channel_root}/${_dvc}" "${_relative_dir}"
+            "${NAM_FLAT_RELEASE_ASSET_NAMES}"
         )
-        list(APPEND _keys "${_key}")
+        list(APPEND _keys "${_relative_path}")
+        set(_selectors "${_relative_path}" "${_release_asset}")
+        list(REMOVE_DUPLICATES _selectors)
+        foreach(_selector IN LISTS _selectors)
+            string(SHA256 _selector_id "${_selector}")
+            set(_record "_nam_manifest_${_selector_id}")
+            if (DEFINED ${_record})
+                set(${_record} "")
+            else()
+                set(${_record} "${_relative_path};${_release_asset}")
+            endif()
+            set(${_record} "${${_record}}" PARENT_SCOPE)
+        endforeach()
     endforeach()
+    set(${OUT_KEYS} "${_keys}" PARENT_SCOPE)
+endfunction()
+
+function(nam_get_channel_asset_keys OUT_VAR)
+    _nam_index_channel_assets(_keys ${ARGN})
     set(${OUT_VAR} "${_keys}" PARENT_SCOPE)
 endfunction()
 
-function(_nam_find_channel_asset)
-    set(options FLAT_RELEASE_ASSET_NAMES)
-    set(oneValueArgs CHANNEL MANIFEST_ROOT ASSET OUT_RELATIVE_PATH OUT_RELEASE_ASSET OUT_KEY)
-    cmake_parse_arguments(NAM "${options}" "${oneValueArgs}" "" ${ARGN})
-
-    if (NOT DEFINED NAM_CHANNEL OR "${NAM_CHANNEL}" STREQUAL "")
-        set(NAM_CHANNEL "media")
+function(_nam_find_channel_asset OUT_PATH OUT_RELEASE_NAME CHANNEL SELECTOR)
+    string(SHA256 _selector_id "${SELECTOR}")
+    set(_record_name "_nam_manifest_${_selector_id}")
+    if (NOT DEFINED ${_record_name})
+        message(FATAL_ERROR "NablaAssetManifests: unknown asset `${SELECTOR}` in channel `${CHANNEL}`")
     endif()
-    if (NOT NAM_ASSET)
-        message(FATAL_ERROR "NablaAssetManifests: ASSET is required")
+    set(_record "${${_record_name}}")
+    if (_record STREQUAL "")
+        message(FATAL_ERROR "NablaAssetManifests: ambiguous asset selector `${SELECTOR}` in channel `${CHANNEL}`")
     endif()
-
-    _nam_get_channel_root(_channel_root CHANNEL "${NAM_CHANNEL}" MANIFEST_ROOT "${NAM_MANIFEST_ROOT}")
-    file(GLOB_RECURSE _dvc_files "${_channel_root}/*.dvc")
-    list(SORT _dvc_files)
-
-    set(_match_count 0)
-    foreach(_dvc IN LISTS _dvc_files)
-        set(_parse_args)
-        if (NAM_FLAT_RELEASE_ASSET_NAMES)
-            list(APPEND _parse_args FLAT_RELEASE_ASSET_NAMES)
-        endif()
-        _nam_parse_dvc_file(
-            DVC_FILE "${_dvc}"
-            CHANNEL "${NAM_CHANNEL}"
-            MANIFEST_ROOT "${NAM_MANIFEST_ROOT}"
-            ${_parse_args}
-            OUT_RELATIVE_PATH _relative_path
-            OUT_RELEASE_ASSET _release_asset
-            OUT_KEY _key
-        )
-        if (_key STREQUAL "${NAM_ASSET}" OR _release_asset STREQUAL "${NAM_ASSET}")
-            math(EXPR _match_count "${_match_count}+1")
-            set(_resolved_relative_path "${_relative_path}")
-            set(_resolved_release_asset "${_release_asset}")
-            set(_resolved_key "${_key}")
-        endif()
-    endforeach()
-
-    if (_match_count EQUAL 0)
-        message(FATAL_ERROR "NablaAssetManifests: unknown asset `${NAM_ASSET}` in channel `${NAM_CHANNEL}`")
-    endif()
-    if (_match_count GREATER 1)
-        message(FATAL_ERROR "NablaAssetManifests: ambiguous asset selector `${NAM_ASSET}` in channel `${NAM_CHANNEL}`")
-    endif()
-
-    set(${NAM_OUT_RELATIVE_PATH} "${_resolved_relative_path}" PARENT_SCOPE)
-    set(${NAM_OUT_RELEASE_ASSET} "${_resolved_release_asset}" PARENT_SCOPE)
-    set(${NAM_OUT_KEY} "${_resolved_key}" PARENT_SCOPE)
+    list(GET _record 0 _path)
+    list(GET _record 1 _release_name)
+    set(${OUT_PATH} "${_path}" PARENT_SCOPE)
+    set(${OUT_RELEASE_NAME} "${_release_name}" PARENT_SCOPE)
 endfunction()
 
 function(_nam_get_backend_kind OUT_VAR)
@@ -405,10 +347,14 @@ function(_nam_get_github_release_json OUT_JSON_VAR)
     endif()
 
     set(_api_url "https://api.github.com/repos/${NAM_REPO}/releases/tags/${NAM_TAG}")
+    set(_auth_args "")
+    if (NOT "$ENV{GITHUB_TOKEN}" STREQUAL "")
+        set(_auth_args HTTPHEADER "Authorization: Bearer $ENV{GITHUB_TOKEN}")
+    endif()
     set(_download_ok OFF)
     set(_last_status_code "")
     foreach(_attempt RANGE 1 3)
-        file(DOWNLOAD "${_api_url}" "${_json_file}" STATUS _status TLS_VERIFY ON)
+        file(DOWNLOAD "${_api_url}" "${_json_file}" STATUS _status TLS_VERIFY ON ${_auth_args})
         list(GET _status 0 _status_code)
         set(_last_status_code "${_status_code}")
         if (_status_code EQUAL 0)
@@ -451,59 +397,81 @@ function(_nam_get_github_release_index_file OUT_VAR)
     get_filename_component(_index_dir "${_index_file}" DIRECTORY)
     file(MAKE_DIRECTORY "${_index_dir}")
 
-    string(JSON _asset_count LENGTH "${_json}" assets)
-    if (_asset_count STREQUAL "")
+    string(JSON _assets GET "${_json}" assets)
+    string(JSON _asset_count LENGTH "${_assets}")
+    if (_asset_count EQUAL 0)
         message(FATAL_ERROR "NablaAssetManifests: release `${NAM_TAG}` has no assets")
     endif()
 
     math(EXPR _asset_last "${_asset_count} - 1")
     set(_index_lines "")
     foreach(_index RANGE ${_asset_last})
-        string(JSON _name GET "${_json}" assets ${_index} name)
-        string(JSON _digest GET "${_json}" assets ${_index} digest)
-        string(JSON _url GET "${_json}" assets ${_index} browser_download_url)
+        string(JSON _asset GET "${_assets}" ${_index})
+        string(JSON _name GET "${_asset}" name)
+        string(JSON _digest GET "${_asset}" digest)
+        string(JSON _url GET "${_asset}" browser_download_url)
         string(REPLACE "sha256:" "" _digest "${_digest}")
         string(TOLOWER "${_digest}" _digest)
         string(APPEND _index_lines "${_digest}|${_name}|${_url}\n")
     endforeach()
 
-    file(WRITE "${_index_file}" "${_index_lines}")
+    string(RANDOM LENGTH 12 _suffix)
+    file(WRITE "${_index_file}.${_suffix}.tmp" "${_index_lines}")
+    file(RENAME "${_index_file}.${_suffix}.tmp" "${_index_file}")
     set(${OUT_VAR} "${_index_file}" PARENT_SCOPE)
 endfunction()
 
-function(_nam_resolve_remote_asset OUT_DIGEST_VAR OUT_URL_VAR)
-    set(options)
-    set(oneValueArgs REPO TAG RELEASE_ASSET CACHE_ROOT)
-    cmake_parse_arguments(NAM "${options}" "${oneValueArgs}" "" ${ARGN})
-
-    if (NOT DEFINED NAM_REPO OR "${NAM_REPO}" STREQUAL "")
-        set(NAM_REPO "Devsh-Graphics-Programming/Nabla-Asset-Manifests")
-    endif()
-    if (NOT DEFINED NAM_TAG OR "${NAM_TAG}" STREQUAL "")
-        set(NAM_TAG "media")
-    endif()
-
-    _nam_get_github_release_json(_json REPO "${NAM_REPO}" TAG "${NAM_TAG}" CACHE_ROOT "${NAM_CACHE_ROOT}")
-    string(JSON _asset_count LENGTH "${_json}" assets)
-    if (_asset_count STREQUAL "")
-        message(FATAL_ERROR "NablaAssetManifests: release `${NAM_TAG}` has no assets")
-    endif()
-
-    math(EXPR _asset_last "${_asset_count} - 1")
-    foreach(_index RANGE ${_asset_last})
-        string(JSON _name GET "${_json}" assets ${_index} name)
-        if (_name STREQUAL "${NAM_RELEASE_ASSET}")
-            string(JSON _digest GET "${_json}" assets ${_index} digest)
-            string(JSON _url GET "${_json}" assets ${_index} browser_download_url)
-            string(REPLACE "sha256:" "" _digest "${_digest}")
-            string(TOLOWER "${_digest}" _digest)
-            set(${OUT_DIGEST_VAR} "${_digest}" PARENT_SCOPE)
-            set(${OUT_URL_VAR} "${_url}" PARENT_SCOPE)
-            return()
+function(_nam_index_release_assets INDEX_FILE)
+    file(STRINGS "${INDEX_FILE}" _lines)
+    foreach(_line IN LISTS _lines)
+        if (NOT _line MATCHES "^([^|]+)\\|([^|]+)\\|(.*)$")
+            continue()
+        endif()
+        set(_digest "${CMAKE_MATCH_1}")
+        set(_name "${CMAKE_MATCH_2}")
+        set(_url "${CMAKE_MATCH_3}")
+        string(SHA256 _name_id "${_name}")
+        set(_record "_nam_remote_${_name_id}")
+        if (NOT DEFINED ${_record})
+            set(${_record} "${_digest};${_url}")
+            set(${_record} "${${_record}}" PARENT_SCOPE)
+        endif()
+        if (_name MATCHES "^([0-9a-f]+__)")
+            set(_prefix "_nam_prefix_${CMAKE_MATCH_1}")
+            if (DEFINED ${_prefix})
+                set(${_prefix} "")
+            else()
+                set(${_prefix} "${_name_id}")
+            endif()
+            set(${_prefix} "${${_prefix}}" PARENT_SCOPE)
         endif()
     endforeach()
+endfunction()
 
-    message(FATAL_ERROR "NablaAssetManifests: release asset `${NAM_RELEASE_ASSET}` not found in `${NAM_REPO}` tag `${NAM_TAG}`")
+function(_nam_resolve_remote_asset OUT_DIGEST_VAR OUT_URL_VAR)
+    set(options FLAT_RELEASE_ASSET_NAMES_HEX)
+    set(oneValueArgs REPO TAG RELEASE_ASSET)
+    cmake_parse_arguments(NAM "${options}" "${oneValueArgs}" "" ${ARGN})
+
+    string(SHA256 _name_id "${NAM_RELEASE_ASSET}")
+    set(_record "${_nam_remote_${_name_id}}")
+    if (_record STREQUAL "" AND NAM_FLAT_RELEASE_ASSET_NAMES_HEX AND NAM_RELEASE_ASSET MATCHES "^([0-9a-f]+__)")
+        set(_flat_prefix "${CMAKE_MATCH_1}")
+        if (DEFINED _nam_prefix_${_flat_prefix})
+            set(_name_id "${_nam_prefix_${_flat_prefix}}")
+            if (_name_id STREQUAL "")
+                message(FATAL_ERROR "NablaAssetManifests: release asset prefix `${_flat_prefix}` is ambiguous in `${NAM_REPO}` tag `${NAM_TAG}`")
+            endif()
+            set(_record "${_nam_remote_${_name_id}}")
+        endif()
+    endif()
+    if (_record STREQUAL "")
+        message(FATAL_ERROR "NablaAssetManifests: release asset `${NAM_RELEASE_ASSET}` not found in `${NAM_REPO}` tag `${NAM_TAG}`")
+    endif()
+    list(GET _record 0 _digest)
+    list(GET _record 1 _url)
+    set(${OUT_DIGEST_VAR} "${_digest}" PARENT_SCOPE)
+    set(${OUT_URL_VAR} "${_url}" PARENT_SCOPE)
 endfunction()
 
 function(_nam_get_object_store_path OUT_VAR)
@@ -601,7 +569,7 @@ function(_nam_fetch_object_now OUT_OBJECT_PATH)
 endfunction()
 
 function(nam_materialize_channel_now)
-    set(options NO_SYMLINKS VERBOSE FLAT_RELEASE_ASSET_NAMES SHOW_PROGRESS)
+    set(options NO_SYMLINKS VERBOSE FLAT_RELEASE_ASSET_NAMES FLAT_RELEASE_ASSET_NAMES_HEX SHOW_PROGRESS)
     set(oneValueArgs CHANNEL MANIFEST_ROOT REPO TAG CACHE_ROOT DESTINATION_ROOT OUT_CHANNEL_ROOT OUT_ITEM_COUNT)
     set(multiValueArgs ITEMS)
     cmake_parse_arguments(NAM "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
@@ -622,10 +590,22 @@ function(nam_materialize_channel_now)
     _nam_resolve_manifest_root(_manifest_root MANIFEST_ROOT "${NAM_MANIFEST_ROOT}")
     _nam_resolve_cache_root(_cache_root CACHE_ROOT "${NAM_CACHE_ROOT}")
 
+    set(_find_args "")
+    set(_resolve_args "")
+    if (NAM_FLAT_RELEASE_ASSET_NAMES OR NAM_FLAT_RELEASE_ASSET_NAMES_HEX)
+        set(_find_args FLAT_RELEASE_ASSET_NAMES)
+    endif()
+    if (NAM_FLAT_RELEASE_ASSET_NAMES_HEX)
+        set(_resolve_args FLAT_RELEASE_ASSET_NAMES_HEX)
+    endif()
+    _nam_index_channel_assets(_items
+        CHANNEL "${NAM_CHANNEL}" MANIFEST_ROOT "${_manifest_root}" ${_find_args})
     if (NAM_ITEMS)
         set(_items ${NAM_ITEMS})
-    else()
-        nam_get_channel_asset_keys(_items CHANNEL "${NAM_CHANNEL}" MANIFEST_ROOT "${_manifest_root}")
+    endif()
+    if (_items)
+        _nam_get_github_release_index_file(_index_file REPO "${NAM_REPO}" TAG "${NAM_TAG}" CACHE_ROOT "${NAM_CACHE_ROOT}")
+        _nam_index_release_assets("${_index_file}")
     endif()
 
     list(LENGTH _items _item_count)
@@ -643,26 +623,14 @@ function(nam_materialize_channel_now)
     _nam_summary("configure-time materialization mode: `${_file_link_mode}`")
 
     foreach(_asset IN LISTS _items)
-        set(_find_args)
-        if (NAM_FLAT_RELEASE_ASSET_NAMES)
-            list(APPEND _find_args FLAT_RELEASE_ASSET_NAMES)
-        endif()
-        _nam_find_channel_asset(
-            CHANNEL "${NAM_CHANNEL}"
-            MANIFEST_ROOT "${_manifest_root}"
-            ASSET "${_asset}"
-            ${_find_args}
-            OUT_RELATIVE_PATH _relative_path
-            OUT_RELEASE_ASSET _release_asset
-            OUT_KEY _key
-        )
+        _nam_find_channel_asset(_relative_path _release_asset "${NAM_CHANNEL}" "${_asset}")
         _nam_resolve_remote_asset(
             _sha256
             _url
             REPO "${NAM_REPO}"
             TAG "${NAM_TAG}"
             RELEASE_ASSET "${_release_asset}"
-            CACHE_ROOT "${NAM_CACHE_ROOT}"
+            ${_resolve_args}
         )
         set(_fetch_object_args
             CACHE_ROOT "${NAM_CACHE_ROOT}"
@@ -692,7 +660,7 @@ function(nam_materialize_channel_now)
 endfunction()
 
 function(nam_add_channel_target)
-    set(options NO_SYMLINKS VERBOSE FLAT_RELEASE_ASSET_NAMES)
+    set(options NO_SYMLINKS VERBOSE FLAT_RELEASE_ASSET_NAMES FLAT_RELEASE_ASSET_NAMES_HEX)
     set(oneValueArgs TARGET CHANNEL MANIFEST_ROOT REPO TAG CACHE_ROOT DESTINATION_ROOT SHOW_PROGRESS)
     set(multiValueArgs ITEMS)
     cmake_parse_arguments(NAM "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
@@ -718,10 +686,18 @@ function(nam_add_channel_target)
 
     _nam_resolve_manifest_root(_manifest_root MANIFEST_ROOT "${NAM_MANIFEST_ROOT}")
 
+    set(_find_args "")
+    set(_resolve_args "")
+    if (NAM_FLAT_RELEASE_ASSET_NAMES OR NAM_FLAT_RELEASE_ASSET_NAMES_HEX)
+        set(_find_args FLAT_RELEASE_ASSET_NAMES)
+    endif()
+    if (NAM_FLAT_RELEASE_ASSET_NAMES_HEX)
+        set(_resolve_args FLAT_RELEASE_ASSET_NAMES_HEX)
+    endif()
+    _nam_index_channel_assets(_items
+        CHANNEL "${NAM_CHANNEL}" MANIFEST_ROOT "${_manifest_root}" ${_find_args})
     if (NAM_ITEMS)
         set(_items ${NAM_ITEMS})
-    else()
-        nam_get_channel_asset_keys(_items CHANNEL "${NAM_CHANNEL}" MANIFEST_ROOT "${_manifest_root}")
     endif()
 
     list(LENGTH _items _item_count)
@@ -731,6 +707,7 @@ function(nam_add_channel_target)
     _nam_summary("configure channel target `${NAM_TARGET}`: channel=`${NAM_CHANNEL}`, manifest_root=`${_manifest_root}`, repo=`${NAM_REPO}`, tag=`${NAM_TAG}`, backend=`${_backend_kind}`, externaldata=`${_externaldata_provider}`, cache_root=`${_cache_root}`, total=${_item_count}")
 
     _nam_get_github_release_index_file(_index_file REPO "${NAM_REPO}" TAG "${NAM_TAG}" CACHE_ROOT "${NAM_CACHE_ROOT}")
+    _nam_index_release_assets("${_index_file}")
 
     set(_build_root "${CMAKE_CURRENT_BINARY_DIR}/.nam/${NAM_TARGET}")
     set(_fetch_script "${_build_root}/NablaAssetManifestsExternalDataFetch.cmake")
@@ -760,34 +737,26 @@ function(nam_add_channel_target)
 
     set(_asset_refs)
     set(_asset_relpaths)
+    set(_ref_dirs)
     foreach(_asset IN LISTS _items)
-        set(_find_args)
-        if (NAM_FLAT_RELEASE_ASSET_NAMES)
-            list(APPEND _find_args FLAT_RELEASE_ASSET_NAMES)
-        endif()
-        _nam_find_channel_asset(
-            CHANNEL "${NAM_CHANNEL}"
-            MANIFEST_ROOT "${_manifest_root}"
-            ASSET "${_asset}"
-            ${_find_args}
-            OUT_RELATIVE_PATH _relative_path
-            OUT_RELEASE_ASSET _release_asset
-            OUT_KEY _key
-        )
+        _nam_find_channel_asset(_relative_path _release_asset "${NAM_CHANNEL}" "${_asset}")
         _nam_resolve_remote_asset(
             _sha256
             _url
             REPO "${NAM_REPO}"
             TAG "${NAM_TAG}"
             RELEASE_ASSET "${_release_asset}"
-            CACHE_ROOT "${NAM_CACHE_ROOT}"
+            ${_resolve_args}
         )
 
         set(_data_name "${NAM_CHANNEL}/${_relative_path}")
         set(_data_ref "${_refs_root}/${_data_name}")
         get_filename_component(_link_dir "${_data_ref}" DIRECTORY)
-        file(MAKE_DIRECTORY "${_link_dir}")
-        file(WRITE "${_data_ref}.sha256" "${_sha256}\n")
+        if (NOT _link_dir IN_LIST _ref_dirs)
+            file(MAKE_DIRECTORY "${_link_dir}")
+            list(APPEND _ref_dirs "${_link_dir}")
+        endif()
+        file(CONFIGURE OUTPUT "${_data_ref}.sha256" CONTENT "${_sha256}\n" @ONLY)
         list(APPEND _asset_refs "DATA{${_data_ref}}")
         list(APPEND _asset_relpaths "${_relative_path}")
     endforeach()

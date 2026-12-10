@@ -174,11 +174,17 @@ from the full relative path and encodes it as:
 This is intended for flattened backends such as GitHub Releases when the
 consumer still needs the original package layout after materialization.
 
+`FLAT_RELEASE_ASSET_NAMES_HEX` uses the same layout. If the exact name is
+absent, it accepts a unique asset with the same `<hex(relative-path)>__`
+prefix. Use it when the release backend rewrites the basename suffix.
+
 Current publishing convention:
 
 - standalone payloads are published as individual files
 - bundle directories are published as `zip` archives with the directory basename
 - the current backend is `github_release`
+
+With `GITHUB_TOKEN` set, NAM authenticates its GitHub release metadata requests.
 
 Consumer-side rule:
 
